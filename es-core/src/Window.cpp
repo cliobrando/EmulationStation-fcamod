@@ -732,6 +732,9 @@ void Window::startScreenSaver()
 
 		mScreenSaver->startScreenSaver();
 		mRenderScreenSaver = true;
+
+		// unlike "sleep", fires for every screensaver type, video included
+		Scripting::fireEvent("screensaver-start");
 	}
 }
 
@@ -750,6 +753,7 @@ bool Window::cancelScreenSaver()
 		for (auto extra : mScreenExtras)
 			extra->onScreenSaverDeactivate();
 
+		Scripting::fireEvent("screensaver-stop");
 		return true;
 	}
 
