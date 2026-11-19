@@ -33,6 +33,7 @@ private:
 	void openScraperSettings();
 	void openScreensaverOptions();
 	void openSoundSettings();
+	void openEqualizerSettings();
 	void openUISettings();
 
 	static void reloadAllGames(Window* window, bool deleteCurrentGui = false);

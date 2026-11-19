@@ -1,4 +1,5 @@
 #include <string>
+#include <sstream>
 #include "guis/GuiMenu.h"
 #include "guis/GuiTools.h"
 #include "guis/GuiArkOS4CloneSettings.h"
@@ -315,6 +316,67 @@ void GuiMenu::openScraperSettings()
 	mWindow->pushGui(s);
 }
 
+// Ten-band equalizer for game sound: /usr/local/bin/speakereq (ALSA
+// alsaequal). "speakereq status" prints the preset, then the band gains.
+static const char* SPEAKEREQ_PATH = "/usr/local/bin/speakereq";
+static const char* SPEAKEREQ_PLUGIN = "/usr/lib/ladspa/caps.so"; // Debian package caps
+
+void GuiMenu::openEqualizerSettings()
+{
+	auto s = new GuiSettings(mWindow, _("EQUALIZER"));
+
+	std::istringstream status(getShOutput(std::string(SPEAKEREQ_PATH) + " status | tr '\\n' ' '"));
+	std::string preset;
+	status >> preset;
+	std::vector<int> gains;
+	float g;
+	while (gains.size() < 10 && status >> g)
+		gains.push_back((int)Math::round(g));
+	if (gains.size() != 10)
+		gains.assign(10, 0);
+
+	auto presets = std::make_shared< OptionListComponent<std::string> >(mWindow, _("PRESET"), false);
+	presets->add(_("OFF"), "off", preset != "speaker" && preset != "custom");
+	presets->add(_("SPEAKER (RECOMMENDED)"), "speaker", preset == "speaker");
+	presets->add(_("CUSTOM"), "custom", preset == "custom");
+	s->addWithLabel(_("PRESET"), presets);
+
+	static const char* bands[10] = { "31 HZ", "63 HZ", "125 HZ", "250 HZ", "500 HZ",
+		"1 KHZ", "2 KHZ", "4 KHZ", "8 KHZ", "16 KHZ" };
+	std::vector< std::shared_ptr<SliderComponent> > sliders;
+	for (int i = 0; i < 10; i++)
+	{
+		auto slider = std::make_shared<SliderComponent>(mWindow, -12.f, 12.f, 1.f, "dB");
+		slider->setValue((float)gains[i]);
+		s->addWithLabel(bands[i], slider);
+		sliders.push_back(slider);
+	}
+
+	// Applied when the menu closes; a moved band makes the setting custom.
+	s->addSaveFunc([presets, sliders, preset, gains]
+	{
+		std::string selected = presets->getSelected();
+		std::string values;
+		bool moved = false;
+		for (int i = 0; i < 10; i++)
+		{
+			int v = (int)Math::round(sliders[i]->getValue());
+			moved |= v != gains[i];
+			values += " " + std::to_string(v);
+		}
+		if (moved)
+			selected = "custom";
+		if (selected == preset && !moved)
+			return;
+		std::string cmd = std::string(SPEAKEREQ_PATH) + " " + selected;
+		if (selected == "custom")
+			cmd += values;
+		runSystemCommand(cmd, "", nullptr);
+	});
+
+	mWindow->pushGui(s);
+}
+
 void GuiMenu::openSoundSettings()
 {
 	auto s = new GuiSettings(mWindow, _("SOUND SETTINGS"));
@@ -325,6 +387,9 @@ void GuiMenu::openSoundSettings()
 	volume->setOnValueChanged([](const float &newVal) { VolumeControl::getInstance()->setVolume((int)Math::round(newVal)); });
 	s->addWithLabel(_("SYSTEM VOLUME"), volume);
 	//s->addSaveFunc([volume] { VolumeControl::getInstance()->setVolume((int)Math::round(volume->getValue())); });
+
+	if (Utils::FileSystem::exists(SPEAKEREQ_PATH) && Utils::FileSystem::exists(SPEAKEREQ_PLUGIN))
+		s->addEntry(_("EQUALIZER"), true, [this] { openEqualizerSettings(); });
 
 	if (UIModeController::getInstance()->isUIModeFull())
 	{
