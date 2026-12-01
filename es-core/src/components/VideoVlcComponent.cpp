@@ -49,6 +49,7 @@ static void unlock(void *data, void* /*id*/, void *const* /*p_pixels*/)
 	c->surfaceId = frame;
 	c->hasFrame[frame] = true;
 	c->mutexes[frame].unlock();
+	VideoFrameSignal::notify();
 }
 
 // VLC wants to display a video frame.

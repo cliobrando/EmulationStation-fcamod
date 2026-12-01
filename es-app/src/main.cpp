@@ -810,6 +810,13 @@ int main(int argc, char* argv[])
 			}
 		}
 
+		// Idle while a video plays: draw when the video has a new frame (at the latest
+		// after 50 ms) instead of at the display rate. Drawing the whole screen costs
+		// the Mali driver more CPU time than the video itself; input draws at the full
+		// rate again at once.
+		if ((int)SDL_GetTicks() - ps_time > 2000 && VideoFrameSignal::recentlyActive())
+			VideoFrameSignal::wait(50);
+
 		int curTime = SDL_GetTicks();
 		int deltaTime = curTime - lastTime;
 		lastTime = curTime;

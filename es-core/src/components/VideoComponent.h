@@ -21,6 +21,16 @@ enum ImageSource
 };
 */
 
+// Lets the main loop draw once per new video frame while nothing else needs
+// it: the video players report each finished frame here.
+class VideoFrameSignal
+{
+public:
+	static void notify();
+	static bool recentlyActive();		// a frame in the last 500 ms
+	static void wait(int timeoutMs);	// until a frame newer than the last wait, or the timeout
+};
+
 class VideoComponent : public GuiComponent
 {
 	// Structure that groups together the configuration of the video component

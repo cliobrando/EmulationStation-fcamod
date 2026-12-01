@@ -685,6 +685,7 @@ void MppVideoPlayer::presentFrame(void* f)
 				std::unique_lock<std::mutex> lock(mZcLock);
 				mZcReady = index;
 			}
+			VideoFrameSignal::notify();
 			if (c->valid && c->component != nullptr && !c->component->isPlaying() && c->component->isWaitingForVideoToStart())
 				c->component->onVideoStarted();
 			return;
@@ -728,6 +729,7 @@ void MppVideoPlayer::presentFrame(void* f)
 			c->surfaceId = target_surface;
 			c->hasFrame[target_surface] = true;
 			c->mutexes[target_surface].unlock();
+			VideoFrameSignal::notify();
 
 			if (c->valid && c->component != nullptr && !c->component->isPlaying() && c->component->isWaitingForVideoToStart())
 				c->component->onVideoStarted();
@@ -765,6 +767,7 @@ void MppVideoPlayer::presentFrame(void* f)
 	c->surfaceId = target_surface;
 	c->hasFrame[target_surface] = true;
 	c->mutexes[target_surface].unlock();
+	VideoFrameSignal::notify();
 
 	if (c->valid && c->component != nullptr && !c->component->isPlaying() && c->component->isWaitingForVideoToStart())
 		c->component->onVideoStarted();

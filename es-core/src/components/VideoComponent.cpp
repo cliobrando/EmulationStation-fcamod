@@ -8,6 +8,40 @@
 #include "Window.h"
 #include <SDL_timer.h>
 
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+
+static std::mutex sFrameLock;
+static std::condition_variable sFrameCond;
+static unsigned long sFrameSeq = 0;
+static unsigned long sFrameSeen = 0;
+static unsigned int sFrameTicks = 0;
+
+void VideoFrameSignal::notify()
+{
+	{
+		std::unique_lock<std::mutex> lock(sFrameLock);
+		sFrameSeq++;
+		sFrameTicks = SDL_GetTicks();
+	}
+	sFrameCond.notify_all();
+}
+
+bool VideoFrameSignal::recentlyActive()
+{
+	std::unique_lock<std::mutex> lock(sFrameLock);
+	return sFrameSeq != 0 && SDL_GetTicks() - sFrameTicks < 500;
+}
+
+void VideoFrameSignal::wait(int timeoutMs)
+{
+	std::unique_lock<std::mutex> lock(sFrameLock);
+	sFrameCond.wait_for(lock, std::chrono::milliseconds(timeoutMs), [] { return sFrameSeq != sFrameSeen; });
+	sFrameSeen = sFrameSeq;
+}
+
+
 #define FADE_TIME_MS	900
 
 std::string getTitlePath() {
