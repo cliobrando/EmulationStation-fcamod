@@ -108,6 +108,8 @@ private:
 	libvlc_media_t*					mMedia;
 	libvlc_media_player_t*			mMediaPlayer;
 	MppVideoPlayer*					mMpp;
+	unsigned int					mZcTextures[4];	// one per MppVideoPlayer::ZC_BUFFERS dma-buf
+	void							releaseZeroCopyTextures();
 	VideoContext					mContext;
 	std::shared_ptr<TextureResource> mTexture;
 

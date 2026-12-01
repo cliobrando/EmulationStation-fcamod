@@ -123,6 +123,11 @@ namespace Renderer
 
 	} // createTexture
 
+	unsigned int createTextureFromDmaBuf(const int _fd, const unsigned int _width, const unsigned int _height, const unsigned int _pitch)
+	{
+		return 0; // not supported with desktop OpenGL
+	}
+
 	void destroyTexture(const unsigned int _texture)
 	{
 		glDeleteTextures(1, &_texture);

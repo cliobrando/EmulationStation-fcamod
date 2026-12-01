@@ -3,6 +3,7 @@
 #include "components/MppVideoPlayer.h"
 #include "components/VideoVlcComponent.h"
 #include "Log.h"
+#include "Settings.h"
 
 #include <algorithm>
 #include <chrono>
@@ -90,6 +91,8 @@ extern "C" {
 	X(MPP, mpp_frame_get_ver_stride) \
 	X(MPP, mpp_buffer_group_get) \
 	X(MPP, mpp_buffer_group_put) \
+	X(MPP, mpp_buffer_get_with_tag) \
+	X(MPP, mpp_buffer_put_with_caller) \
 	X(MPP, mpp_buffer_group_limit_config) \
 	X(MPP, mpp_buffer_get_ptr_with_caller) \
 	X(MPP, mpp_buffer_get_fd_with_caller) \
@@ -221,9 +224,16 @@ MppVideoPlayer::MppVideoPlayer() :
 	mFormat(nullptr), mBsf(nullptr), mAudioCodec(nullptr), mPacket(nullptr), mAudioFrame(nullptr),
 	mSws(nullptr), mSwr(nullptr), mVideoStream(-1), mAudioStream(-1), mWidth(0), mHeight(0),
 	mMpp(nullptr), mMpi(nullptr), mFrameGroup(nullptr), mFrameEos(false),
+	mZcGroup(nullptr), mZeroCopy(false), mZcTried(false), mZcReady(-1), mZcShown(-1), mZcPrev(-1),
 	mAudioDevice(0), mFadeIn(0), mAudioRate(44100), mWithAudio(false), mUseRga(true), mContext(nullptr), mOutWidth(0), mOutHeight(0), mStartTime(0),
 	mClockStart(-1), mFirstPts(0), mStop(false), mEnded(false), mRestart(false)
 {
+	for (int i = 0; i < ZC_BUFFERS; i++)
+	{
+		mZcBuf[i] = nullptr;
+		mZcFd[i] = -1;
+	}
+
 }
 
 MppVideoPlayer::~MppVideoPlayer()
@@ -242,6 +252,12 @@ MppVideoPlayer::~MppVideoPlayer()
 
 	if (mMpp)
 		LIB(mpp_destroy)((MppCtx)mMpp);
+
+	for (int i = 0; i < ZC_BUFFERS; i++)
+		if (mZcBuf[i])
+			LIB(mpp_buffer_put_with_caller)((MppBuffer)mZcBuf[i], __FUNCTION__);
+	if (mZcGroup)
+		LIB(mpp_buffer_group_put)((MppBufferGroup)mZcGroup);
 
 	if (mFrameGroup)
 		LIB(mpp_buffer_group_put)((MppBufferGroup)mFrameGroup);
@@ -625,6 +641,59 @@ void MppVideoPlayer::presentFrame(void* f)
 
 	bool useRga = mUseRga && loadRga();
 	int rgaFd = useRga ? LIB(mpp_buffer_get_fd_with_caller)(buffer, __FUNCTION__) : -1;
+	if (useRga && rgaFd >= 0 && !mZcTried)
+	{
+		mZcTried = true;
+		mZeroCopy = initZeroCopy();
+	}
+
+	if (useRga && rgaFd >= 0 && mZeroCopy)
+	{
+		// a buffer the renderer neither shows nor may still be reading
+		int index = -1;
+		{
+			std::unique_lock<std::mutex> lock(mZcLock);
+			for (int i = 0; i < ZC_BUFFERS && index < 0; i++)
+				if (i != mZcShown && i != mZcPrev && i != mZcReady)
+					index = i;
+		}
+
+		rga_info_t src;
+		memset(&src, 0, sizeof(src));
+		src.fd = rgaFd;
+		src.mmuFlag = 1;
+		src.scale_mode = 2;
+		src.rect.width = width & ~1;
+		src.rect.height = height & ~1;
+		src.rect.wstride = hstride;
+		src.rect.hstride = vstride;
+		src.rect.format = RK_FORMAT_YCbCr_420_SP;
+
+		rga_info_t dst;
+		memset(&dst, 0, sizeof(dst));
+		dst.fd = mZcFd[index];
+		dst.mmuFlag = 1;
+		dst.rect.width = mOutWidth;
+		dst.rect.height = mOutHeight;
+		dst.rect.wstride = mOutWidth;
+		dst.rect.hstride = mOutHeight;
+		dst.rect.format = RK_FORMAT_RGBA_8888;
+
+		if (sRgaBlit(&src, &dst, nullptr) == 0)
+		{
+			{
+				std::unique_lock<std::mutex> lock(mZcLock);
+				mZcReady = index;
+			}
+			if (c->valid && c->component != nullptr && !c->component->isPlaying() && c->component->isWaitingForVideoToStart())
+				c->component->onVideoStarted();
+			return;
+		}
+
+		LOG(LogWarning) << "MppVideoPlayer: RGA blit to the zero-copy buffer failed, copying frames";
+		mZeroCopy = false;
+	}
+
 	if (useRga && rgaFd >= 0)
 	{
 		int target_surface = c->surfaceId ^ 1;
@@ -737,6 +806,55 @@ void MppVideoPlayer::decodeAudio(AVPacket* pkt)
 // Stops the sound with a fade instead of cutting it: what is still queued is
 // taken back, its first 10 ms are queued again fading to silence, and the
 // device is closed once that has played, off the UI thread.
+// Output buffers for zero-copy: dma-bufs the RGA writes by fd and the GPU reads
+// through EGL_EXT_image_dma_buf_import. From a dma-heap where the kernel has
+// one: on mainline (7.x) the GPU did not see the RGA's writes to buffers from
+// MPP's DRM allocator (the picture stayed black, nothing reported an error).
+// The DRM allocator only where there is no heap (BSP kernels).
+// set when the renderer could not import a buffer; later videos copy frames
+static std::atomic<bool> sZeroCopyFailed(false);
+
+void MppVideoPlayer::disableZeroCopy()
+{
+	sZeroCopyFailed = true;
+	mZeroCopy = false;
+}
+
+bool MppVideoPlayer::initZeroCopy()
+{
+	if (Settings::getInstance()->getBool("VideoZeroCopy") == false || sZeroCopyFailed)
+		return false;
+
+	const MppBufferType type = access("/dev/dma_heap/system", R_OK | W_OK) == 0 ? MPP_BUFFER_TYPE_DMA_HEAP : MPP_BUFFER_TYPE_DRM;
+	if (LIB(mpp_buffer_group_get)((MppBufferGroup*)&mZcGroup, type, MPP_BUFFER_INTERNAL, "es-zc", __FUNCTION__) != MPP_OK)
+		return false;
+
+	const size_t size = (size_t)mOutWidth * mOutHeight * 4;
+	for (int i = 0; i < ZC_BUFFERS; i++)
+	{
+		if (LIB(mpp_buffer_get_with_tag)((MppBufferGroup)mZcGroup, (MppBuffer*)&mZcBuf[i], size, "es-zc", __FUNCTION__) != MPP_OK)
+			return false;
+		mZcFd[i] = LIB(mpp_buffer_get_fd_with_caller)((MppBuffer)mZcBuf[i], __FUNCTION__);
+		if (mZcFd[i] < 0)
+			return false;
+	}
+
+	LOG(LogInfo) << "MppVideoPlayer: zero-copy output (" << mOutWidth << "x" << mOutHeight << ")";
+	return true;
+}
+
+int MppVideoPlayer::takeFrame()
+{
+	std::unique_lock<std::mutex> lock(mZcLock);
+	if (mZcReady >= 0)
+	{
+		mZcPrev = mZcShown;
+		mZcShown = mZcReady;
+		mZcReady = -1;
+	}
+	return mZcShown;
+}
+
 void MppVideoPlayer::closeAudio()
 {
 	const SDL_AudioDeviceID dev = mAudioDevice;

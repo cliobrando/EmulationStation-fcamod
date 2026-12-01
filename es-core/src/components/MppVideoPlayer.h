@@ -28,6 +28,14 @@ struct SwrContext;
 class MppVideoPlayer
 {
 public:
+	// Zero-copy output: the RGA converts each frame into one of these dma-bufs,
+	// which the renderer imports as textures, so frames are not uploaded.
+	static const int ZC_BUFFERS = 4;
+	bool zeroCopy() const { return mZeroCopy; }
+	int  takeFrame();				// newest converted frame to show, -1: none yet
+	void disableZeroCopy();			// the renderer cannot import the buffers: copy frames, for the rest of the run
+	int  frameFd(int index) const { return mZcFd[index]; }
+
 	// Returns nullptr when the file can't be played this way (no VPU access,
 	// not H.264, open error); the caller then falls back to VLC.
 	static MppVideoPlayer* open(const std::string& path);
@@ -99,6 +107,15 @@ private:
 	std::mutex			mLock;
 	std::condition_variable mWake;
 	std::atomic<bool>	mStop;
+
+	bool				initZeroCopy();
+	void*				mZcGroup;		// MppBufferGroup
+	void*				mZcBuf[ZC_BUFFERS];
+	int					mZcFd[ZC_BUFFERS];
+	std::atomic<bool>	mZeroCopy;
+	bool				mZcTried;
+	int					mZcReady, mZcShown, mZcPrev;
+	std::mutex			mZcLock;
 	std::atomic<bool>	mEnded;
 	bool				mRestart;
 };

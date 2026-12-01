@@ -89,6 +89,9 @@ namespace Renderer
 	void         destroyContext    ();
 	unsigned int createTexture     (const Texture::Type _type, const bool _linear, const bool _repeat, const unsigned int _width, const unsigned int _height, void* _data);
 	void         destroyTexture    (const unsigned int _texture);
+	// texture backed by an RGBX dma-buf (EGL_EXT_image_dma_buf_import): the GPU reads the
+	// buffer directly, nothing is uploaded; 0 when not supported. Free with destroyTexture.
+	unsigned int createTextureFromDmaBuf(const int _fd, const unsigned int _width, const unsigned int _height, const unsigned int _pitch);
 	void         updateTexture     (const unsigned int _texture, const Texture::Type _type, const unsigned int _x, const unsigned _y, const unsigned int _width, const unsigned int _height, void* _data);
 	void         bindTexture       (const unsigned int _texture);
 	void         drawLines         (const Vertex* _vertices, const unsigned int _numVertices, const Blend::Factor _srcBlendFactor = Blend::SRC_ALPHA, const Blend::Factor _dstBlendFactor = Blend::ONE_MINUS_SRC_ALPHA);

@@ -66,6 +66,7 @@ VideoVlcComponent::VideoVlcComponent(Window* window, std::string subtitles) :
 	VideoComponent(window),
 	mMediaPlayer(nullptr),
 	mMpp(nullptr),
+	mZcTextures(),
 	mMedia(nullptr)
 {
 	mElapsed = 0;
@@ -244,6 +245,37 @@ void VideoVlcComponent::render(const Transform4x4f& parentTrans)
 	GuiComponent::renderChildren(trans);
 	Renderer::setMatrix(trans);
 
+	// Zero-copy: the newest frame is a dma-buf the GPU reads directly
+	unsigned int zcTexture = 0;
+#ifdef HAVE_MPP
+	if (mMpp != nullptr && mMpp->zeroCopy() && initFromPixels)
+	{
+		static_assert(sizeof(mZcTextures) / sizeof(mZcTextures[0]) == MppVideoPlayer::ZC_BUFFERS, "one texture per buffer");
+		int index = mMpp->takeFrame();
+		if (index >= 0)
+		{
+			if (mZcTextures[index] == 0)
+				mZcTextures[index] = Renderer::createTextureFromDmaBuf(mMpp->frameFd(index), (unsigned int)mVideoWidth, (unsigned int)mVideoHeight, (unsigned int)mVideoWidth * 4);
+			zcTexture = mZcTextures[index];
+			if (zcTexture == 0)
+			{
+				// the GPU cannot read the buffers here: the player copies frames from now on
+				LOG(LogWarning) << "VideoVlcComponent: cannot import the video buffers as textures, copying frames";
+				mMpp->disableZeroCopy();
+				return;
+			}
+		}
+		if (zcTexture == 0)
+			return;
+		if (mTexture == nullptr)
+		{
+			mTexture = TextureResource::get("");
+			resize();
+		}
+		initFromPixels = false;
+	}
+#endif
+
 	// Build a texture for the video frame
 	if (initFromPixels)
 	{
@@ -343,7 +375,7 @@ void VideoVlcComponent::render(const Transform4x4f& parentTrans)
 	for (int i = 0; i < 4; ++i)
 		vertices[i].pos.round();
 
-	if (mTexture->bind())
+	if (zcTexture != 0 ? (Renderer::bindTexture(zcTexture), true) : mTexture->bind())
 	{
 		Vector2f targetSizePos = (mTargetSize - mSize) * mOrigin * -1;
 
@@ -372,7 +404,10 @@ void VideoVlcComponent::render(const Transform4x4f& parentTrans)
 			float radius = Math::max(size_x, size_y) * mRoundCorners;
 			Renderer::enableRoundCornerStencil(x, y, size_x, size_y, radius);
 
-			mTexture->bind();
+			if (zcTexture != 0)
+				Renderer::bindTexture(zcTexture);
+			else
+				mTexture->bind();
 		}
 
 		// Render it
@@ -665,6 +700,16 @@ void VideoVlcComponent::startVideo()
 	}
 }
 
+void VideoVlcComponent::releaseZeroCopyTextures()
+{
+	for (unsigned int& texture : mZcTextures)
+	{
+		if (texture != 0)
+			Renderer::destroyTexture(texture);
+		texture = 0;
+	}
+}
+
 void VideoVlcComponent::stopVideo()
 {
 	mIsPlaying = false;
@@ -672,6 +717,8 @@ void VideoVlcComponent::stopVideo()
 	mStartDelayed = false;
 
 #ifdef HAVE_MPP
+	// the textures over the player's dma-bufs go first
+	releaseZeroCopyTextures();
 	// joins the decoder thread before freeContext() frees the surfaces it writes to
 	delete mMpp;
 	mMpp = nullptr;

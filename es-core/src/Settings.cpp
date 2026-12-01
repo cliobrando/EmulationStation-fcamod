@@ -206,6 +206,10 @@ void Settings::setDefaults()
 
 	mBoolMap["VideoAudio"] = true;
 	mStringMap["VideoDecoder"] = "auto"; // auto: hardware (MPP) when available, else VLC; vlc: always VLC
+	// hardware-decoded frames go to the GPU as dma-bufs, without an upload; off by default:
+	// the gain is small with typical preview sizes, and a GPU that cannot read the buffers
+	// shows a still picture without any error to fall back on
+	mBoolMap["VideoZeroCopy"] = false;
 	mBoolMap["VolumePopup"] = true;
 	mBoolMap["VideoLowersMusic"] = true;
 	mBoolMap["CaptionsCompatibility"] = true;

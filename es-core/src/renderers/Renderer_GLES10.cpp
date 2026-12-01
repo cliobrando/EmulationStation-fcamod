@@ -7,6 +7,10 @@
 #include "math/Transform4x4f.h"
 
 #include <GLES/gl.h>
+#include <GLES/glext.h>
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <map>
 #include <SDL.h>
 #include <vector>
 #include <unistd.h>
@@ -172,9 +176,69 @@ namespace Renderer
 
 	} // createTexture
 
+	// EGLImages behind the textures made by createTextureFromDmaBuf
+	static std::map<unsigned int, EGLImageKHR> sDmaBufImages;
+
+	unsigned int createTextureFromDmaBuf(const int _fd, const unsigned int _width, const unsigned int _height, const unsigned int _pitch)
+	{
+		static PFNEGLCREATEIMAGEKHRPROC createImage = (PFNEGLCREATEIMAGEKHRPROC)eglGetProcAddress("eglCreateImageKHR");
+		static PFNGLEGLIMAGETARGETTEXTURE2DOESPROC imageTarget = (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress("glEGLImageTargetTexture2DOES");
+		EGLDisplay display = eglGetCurrentDisplay();
+		if (createImage == nullptr || imageTarget == nullptr || display == EGL_NO_DISPLAY)
+			return 0;
+
+		const EGLint attribs[] = {
+			EGL_WIDTH, (EGLint)_width,
+			EGL_HEIGHT, (EGLint)_height,
+			EGL_LINUX_DRM_FOURCC_EXT, 0x34324258, // DRM_FORMAT_XBGR8888: bytes R, G, B, x
+			EGL_DMA_BUF_PLANE0_FD_EXT, _fd,
+			EGL_DMA_BUF_PLANE0_OFFSET_EXT, 0,
+			EGL_DMA_BUF_PLANE0_PITCH_EXT, (EGLint)_pitch,
+			EGL_NONE
+		};
+		EGLImageKHR image = createImage(display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attribs);
+		if (image == EGL_NO_IMAGE_KHR)
+		{
+			LOG(LogWarning) << "createTextureFromDmaBuf: eglCreateImageKHR failed, EGL error 0x" << std::hex << eglGetError() << std::dec;
+			return 0;
+		}
+
+		GLuint texture;
+		glGenTextures(1, &texture);
+		bindTexture(texture);
+		glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		imageTarget(GL_TEXTURE_2D, (GLeglImageOES)image);
+
+		const GLenum glError = glGetError();
+		if (glError != GL_NO_ERROR)
+		{
+			LOG(LogWarning) << "createTextureFromDmaBuf: glEGLImageTargetTexture2DOES failed, GL error 0x" << std::hex << glError << std::dec;
+			glDeleteTextures(1, &texture);
+			static PFNEGLDESTROYIMAGEKHRPROC destroyImage = (PFNEGLDESTROYIMAGEKHRPROC)eglGetProcAddress("eglDestroyImageKHR");
+			if (destroyImage)
+				destroyImage(display, image);
+			return 0;
+		}
+
+		sDmaBufImages[texture] = image;
+		return texture;
+	}
+
 	void destroyTexture(const unsigned int _texture)
 	{
 		glDeleteTextures(1, &_texture);
+
+		auto it = sDmaBufImages.find(_texture);
+		if (it != sDmaBufImages.end())
+		{
+			static PFNEGLDESTROYIMAGEKHRPROC destroyImage = (PFNEGLDESTROYIMAGEKHRPROC)eglGetProcAddress("eglDestroyImageKHR");
+			if (destroyImage)
+				destroyImage(eglGetCurrentDisplay(), it->second);
+			sDmaBufImages.erase(it);
+		}
 
 	} // destroyTexture
 
